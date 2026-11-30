@@ -524,6 +524,19 @@ function applyTransfer(source, target, entries) {
   }
   idMap.forEach((v, k) => { report.idMap[k] = v; });
   require('./conditions').syncDCChecks(target);
+  // Play only shows a place's content at a milestone through an "arrival" block, so every copied location
+  // placement gets one (an empty one, never replacing an existing list of who is present).
+  const haveArr = new Set(target.blocks.filter((b) => b && b.kind === 'arrival').map((b) => `${b.locationId}|${b.timeId}`));
+  const modType = new Map((target.contentModules || []).map((m) => [m.id, m.type]));
+  (target.assignments || []).forEach((a) => {
+    const ent = target.entities[a.entityId];
+    if (!a.timeId || !ent || ent.type !== 'location' || ent.encounter) return;
+    if (!['beat', 'scene', 'description'].includes(modType.get(a.moduleId))) return;
+    const key = `${a.entityId}|${a.timeId}`;
+    if (haveArr.has(key)) return;
+    haveArr.add(key);
+    target.blocks.push({ id: makeId('blk'), kind: 'arrival', locationId: a.entityId, timeId: a.timeId, presence: [], createdAt: new Date().toISOString() });
+  });
   return report;
 }
 

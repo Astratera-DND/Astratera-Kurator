@@ -140,7 +140,7 @@ test('"present here" is kept for entities that travelled along and dropped for t
   const t = emptyTarget();
   const r = T.applyTransfer(c, t, [entry(market), entry(grey), entry(sailor)]);
   const loc = findByName(t, 'Rusted spire market');
-  const lists = t.blocks.filter((b) => b.kind === 'arrival' && b.locationId === loc.id);
+  const lists = t.blocks.filter((b) => b.kind === 'arrival' && b.locationId === loc.id && b.presence.length > 0); // (empty arrivals for copied content are not "present here" lists)
   assert.strictEqual(lists.length, 2);
   const byTime = (label) => lists.find((b) => b.timeId === t.checkpoints.find((x) => x.label === label).id);
   assert.deepStrictEqual(byTime('Day 1 · dawn').presence.slice().sort(), [findByName(t, 'Grey man').id, findByName(t, 'Old sailor').id].sort(), 'the bystander was not transferred');
@@ -160,7 +160,7 @@ test('each kind of content can be left out per entity', () => {
   assert.strictEqual(modulesOf(t, m.id, 'description').length, 0);
   assert.strictEqual(modulesOf(t, m.id, 'scene').length, 0);
   assert.strictEqual(modulesOf(t, m.id, 'beat').length, 1, 'what is not ticked still comes along');
-  assert.strictEqual(t.blocks.filter((b) => b.locationId === m.id).length, 0);
+  assert.strictEqual(t.blocks.filter((b) => b.locationId === m.id && b.presence.length > 0).length, 0, 'no present-here list comes along');
   const g = findByName(t, 'Grey man');
   assert.strictEqual(modulesOf(t, g.id).length, 0);
   assert.ok(!g.characterCard); assert.strictEqual(g.image, null); assert.deepStrictEqual(g.lootTable, []);
@@ -297,6 +297,7 @@ test('the result is a valid campaign: it survives saving and loading unchanged',
   T.applyTransfer(c, t, [entry(market), entry(grey), entry(gate), entry(sailor)]);
   const reloaded = storage.normalizeCampaign(JSON.parse(JSON.stringify(t)));
   assert.deepStrictEqual(JSON.parse(JSON.stringify(reloaded)), JSON.parse(JSON.stringify(t)));
+  assert.ok(t.blocks.some((b) => b.kind === 'arrival'), 'copied place content is reachable in Play (has an arrival)');
   assert.ok(CC.isDefaultStatblock(findByName(reloaded, 'Old sailor')) || true);
 });
 
