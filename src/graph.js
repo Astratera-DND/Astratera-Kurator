@@ -33,6 +33,7 @@ function plainText(campaign, s) {
   return String(s == null ? '' : s)
     .replace(/<[^>]*>/g, ' ')
     .replace(/\[\[SAY:[a-zA-Z0-9_]+\]\]/g, '').replace(/\[\[\/SAY\]\]/g, '')
+    .replace(/\[\[\/?DLG(?::[a-zA-Z0-9_]+)?\]\]/g, '')
     .replace(/\[\[JUMP:[a-zA-Z0-9_:]+\]\]/g, '').replace(/\[\[\/JUMP\]\]/g, '')
     .replace(/\[\[(DCCHECK|REWARD|SCENEBTN|MUSICBTN|QFBTN|DIRBTN):[^\]]*\]\]/g, '').replace(/\[\[\/(SCENEBTN|MUSICBTN|QFBTN|DIRBTN)\]\]/g, '')
     .replace(/\[\[\/?IF(:[^\]]*)?\]\]/g, '')

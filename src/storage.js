@@ -51,6 +51,25 @@ function ensureDir(dir) {
 // ones get real, distinct order values at creation and old ones never
 // did. So this one genuinely does need every group rewritten, not left
 // to a per-read default.
+// Play shows a place's descriptions / sections / scenes at a milestone only when the place has an "arrival" block there
+// (Create always makes one with the content). Content that arrived without one (an older Kodex import) was invisible in Play.
+// Adds the missing, empty arrival; never touches existing ones.
+function repairArrivals(campaign) {
+  if (!Array.isArray(campaign.blocks)) campaign.blocks = [];
+  const cps = new Set((campaign.checkpoints || []).map((c) => c.id));
+  const mods = new Map((campaign.contentModules || []).map((m) => [m.id, m]));
+  const have = new Set(campaign.blocks.filter((b) => b && b.kind === 'arrival').map((b) => `${b.locationId}|${b.timeId}`));
+  (campaign.assignments || []).forEach((a) => {
+    const m = mods.get(a.moduleId), e = campaign.entities[a.entityId];
+    if (!a.timeId || !cps.has(a.timeId) || !m || !e || e.type !== 'location' || e.encounter) return;
+    if (!['beat', 'scene', 'description'].includes(m.type)) return;
+    const key = `${a.entityId}|${a.timeId}`;
+    if (have.has(key)) return;
+    have.add(key);
+    campaign.blocks.push({ id: makeId('blk'), kind: 'arrival', locationId: a.entityId, timeId: a.timeId, presence: [], createdAt: new Date().toISOString() });
+  });
+}
+
 function normalizeCampaign(campaign) {
   if (!Array.isArray(campaign.entityGroups)) campaign.entityGroups = [];
   if (!campaign.meta) campaign.meta = {};
@@ -105,7 +124,9 @@ function normalizeCampaign(campaign) {
   });
   require('./quests').sanitize(campaign);
   require('./encounters').sanitize(campaign);
+  require('./reminders').sanitize(campaign);
   backfillBlockOrder(campaign);
+  repairArrivals(campaign);
   // Runs on every load, but only ever does real work once — see its own
   // idempotency guard. This is the flip: existing notes/topics/beats/
   // scenes/descriptions convert to the new module+assignment shape here,

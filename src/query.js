@@ -201,6 +201,8 @@ function renderDCCheckInlineHTML(dcCheck, campaign) {
 // works wherever renderMentions is used — descriptions, notes, topics,
 // scene lines alike.
 function renderMentions(rawText, campaign) {
+  // [[DLG:key]]…[[/DLG]] only labels dialog that came from Kodex (so it can go back there); it never shows
+  if (typeof rawText === 'string' && rawText.indexOf('[[') !== -1) rawText = rawText.replace(/\[\[\/?DLG(?::[a-zA-Z0-9_]+)?\]\]/g, '');
   const mentioned = [];
   // Conditional sections ([[IF:id:states]]...[[/IF]]) are settled first, on the raw
   // text. Playing: a section that is not met becomes one collapsed line (its text is
@@ -1190,6 +1192,7 @@ function searchPlainText(campaign, s) {
   return String(s == null ? '' : s)
     .replace(/<[^>]*>/g, ' ')
     .replace(/\[\[SAY:[a-zA-Z0-9_]+\]\]/g, '').replace(/\[\[\/SAY\]\]/g, '')
+    .replace(/\[\[\/?DLG(?::[a-zA-Z0-9_]+)?\]\]/g, '')
     .replace(/\[\[JUMP:[a-zA-Z0-9_:]+\]\]/g, '').replace(/\[\[\/JUMP\]\]/g, '')
     .replace(/\[\[DIRBTN:[^\]]*\]\]/g, '').replace(/\[\[\/DIRBTN\]\]/g, '')
     .replace(/\[\[DCCHECK:([a-zA-Z0-9_]+)\]\]/g, (m, id) => {

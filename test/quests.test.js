@@ -197,5 +197,5 @@ require('./kodexBridge.test');
 require('./encounters.test');
 require('./dcchecks.test');
 require('./dialogAssignee.test');
-require('./rendererFunctions.test');
+require('./rendererFunctions.test'); require('./reminders.test'); require('./importArrival.test'); require('./dialogMarkers.test'); require('./similarNames.test');
 if (failures) { console.log(`${failures} failed`); process.exit(1); }

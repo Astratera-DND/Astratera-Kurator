@@ -38,12 +38,18 @@ test('matching: kuratorId first, then Kodex id, then name', () => {
   assert.strictEqual(topicsOf(c2, r2.id).length, 1);                                       // by name, case-insensitive
 });
 
-test('speaker not known: the topic stays on the location and the name is in the title', () => {
+test('speaker not known anywhere: the NPC is created from the Kodex name and the topic goes on them', () => {
   const c = fresh(); const { plan } = imp(c, pkg({ id: 'gone', name: 'Ghost', kuratorId: null }, { noNpc: true }));
   const row = plan.entities[0].targets.find((t) => t.key === 'topic:d_k3x9q2ab');
-  assert.ok(/not in Kurator/.test(row.label), row.label);
-  const loc = Object.values(c.entities).find((e) => e.name === 'Rust Bar'); const t = topicsOf(c, loc.id);
-  assert.strictEqual(t.length, 1); assert.ok(/Ghost/.test(t[0].name), t[0].name);
+  assert.ok(/new NPC will be created/.test(row.label), row.label);
+  const ghost = npcOf(c, 'Ghost'); assert.ok(ghost, 'NPC created');
+  assert.strictEqual(ghost.external.kodex.id, 'gone');
+  const loc = Object.values(c.entities).find((e) => e.name === 'Rust Bar');
+  assert.strictEqual(topicsOf(c, loc.id).length, 0); assert.strictEqual(topicsOf(c, ghost.id).length, 1);
+  const again = KS.planImport(c, pkg({ id: 'gone', name: 'Ghost', kuratorId: null }, { noNpc: true }), {});
+  assert.ok(!again.counts.new && !again.counts.conflict, JSON.stringify(again.counts));            // re-import: same NPC, nothing new
+  imp(c, pkg({ id: 'gone', name: 'Ghost', kuratorId: null }, { noNpc: true }));
+  assert.strictEqual(Object.values(c.entities).filter((e) => e.name === 'Ghost').length, 1);
 });
 
 test('re-import is unchanged; an edit in Kodex updates the same topic', () => {

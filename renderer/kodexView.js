@@ -212,10 +212,11 @@ function kxReviewHTML() {
   const total = plan.counts;
   const openConflicts = plan.entities.reduce((n, e) => n + e.targets.filter((t) => t.status === 'conflict' && !t.choice && e.link.mode !== 'skip').length, 0)
     + (plan.collections || []).concat(plan.dcChecks || []).filter((c) => c.status === 'conflict' && !c.choice && c.link.mode !== 'skip').length;
+  st.openAsks = plan.entities.filter((e) => e.ask && e.link.mode !== 'skip').length;
   const left = visible.map(({ pe, counts }) => `
     <div class="kx-ent ${sel && sel.kodexId === pe.kodexId ? 'on' : ''} ${pe.link.mode === 'skip' ? 'kx-skipped' : ''}" onclick="window.app.kxSelect('${pe.kodexId}')">
       <span class="kx-ent-name">${pe.isCollection ? `${icon(pe.isCheck ? 'dice' : 'wagon')} ` : ''}${esc(pe.name)}</span>
-      <span class="hint">${pe.type}</span>${pe.link.mode === 'new' ? '<span class="kx-badge kx-new" title="Will be created">+</span>' : ''}${kxBadges(counts)}
+      <span class="hint">${pe.type}</span>${pe.ask ? '<span class="kx-badge kx-needs" title="Looks like someone you already have – choose: same person or a new one">same?</span>' : pe.link.mode === 'new' ? '<span class="kx-badge kx-new" title="Will be created">+</span>' : ''}${kxBadges(counts)}
     </div>`).join('') || '<p class="hint" style="padding:8px">Nothing matches this filter.</p>';
   return `
     <div class="kx-top">
@@ -259,11 +260,16 @@ function kxCollectionDetailHTML(c) {
 function kxEntityDetailHTML(pe) {
   if (pe.isCollection) return kxCollectionDetailHTML(pe);
   const id = pe.kodexId;
+  const sim = pe.similar || [];
   const linkSel = pe.link.mode === 'name' || pe.link.mode === 'kuratorId' || pe.link.mode === 'external'
     ? `<select onchange="window.app.kxLink('${id}',this.value)">
          <option value="link" ${pe.link.mode !== 'skip' && pe.link.mode !== 'new' ? 'selected' : ''}>Link to existing “${esc(pe.kuratorName || pe.name)}”${pe.link.mode === 'name' ? ' (same name)' : ''}</option>
          <option value="new" ${pe.link.mode === 'new' ? 'selected' : ''}>Create a new ${pe.type}</option><option value="skip" ${pe.link.mode === 'skip' ? 'selected' : ''}>Skip</option></select>`
-    : `<select onchange="window.app.kxLink('${id}',this.value)"><option value="new" ${pe.link.mode !== 'skip' ? 'selected' : ''}>Create a new ${pe.type}</option><option value="skip" ${pe.link.mode === 'skip' ? 'selected' : ''}>Skip</option></select>`;
+    : `<select class="${pe.ask ? 'kx-needs' : ''}" onchange="window.app.kxLink('${id}',this.value)">
+         ${pe.ask ? '<option value="" selected>Same person or new? Choose…</option>' : ''}
+         ${sim.map((x) => `<option value="k:${x.kuratorId}" ${pe.link.mode === 'chosen' && pe.link.kuratorId === x.kuratorId ? 'selected' : ''}>Same as “${esc(x.name)}” – merge</option>`).join('')}
+         <option value="new" ${pe.link.mode === 'new' && !pe.ask ? 'selected' : ''}>Create a new ${pe.type}</option><option value="skip" ${pe.link.mode === 'skip' ? 'selected' : ''}>Skip</option></select>`;
+  const simNote = sim.length && pe.link.mode !== 'skip' ? `<p class="${pe.ask ? 'tr-warn' : 'hint'}">${pe.ask ? 'Not created yet. ' : ''}Kodex “${esc(pe.name)}” looks like ${sim.map((x) => `“${esc(x.name)}” (${esc(x.why)})`).join(', ')}. Merging links the Kodex page to your existing ${pe.type} and fills in what is missing; nothing is overwritten without asking.</p>` : '';
   const targets = pe.targets.map((t, i) => {
     const [label, cls] = KX_STATUS[t.status] || [t.status, ''];
     const dis = pe.link.mode === 'skip';
@@ -277,7 +283,7 @@ function kxEntityDetailHTML(pe) {
       ${show ? `<div class="kx-two"><div><div class="hint">Kurator now</div><pre>${esc(t.kuratorText || '—')}</pre></div><div><div class="hint">Kodex</div><pre>${esc(t.kodexText || '—')}</pre></div></div>` : ''}
     </div>`;
   }).join('');
-  return `<div class="kx-detail-head"><b>${esc(pe.name)}</b> <span class="hint">${pe.type}</span><span style="flex:1"></span>${linkSel}</div>${targets || '<p class="hint">Nothing to import for this one.</p>'}`;
+  return `<div class="kx-detail-head"><b>${esc(pe.name)}</b> <span class="hint">${pe.type}</span><span style="flex:1"></span>${linkSel}</div>${simNote}${targets || '<p class="hint">Nothing to import for this one.</p>'}`;
 }
 
 function kxReportHTML() {
@@ -301,7 +307,8 @@ function renderKodexModal() {
   if (st.mode === 'review') {
     title.textContent = `Import from Kodex${st.name ? ` · ${st.name}` : ''}`;
     body.innerHTML = kxReviewHTML();
-    foot.innerHTML = `<button class="icon-btn tr-go" style="width:auto;padding:8px 18px" onclick="window.app.kxApply()">Apply import</button><button class="icon-btn" onclick="window.app.kxCancel()">Cancel</button><span class="hint">A backup is taken first.</span>`;
+    const asks = st.openAsks || 0;
+    foot.innerHTML = `<button class="icon-btn tr-go" style="width:auto;padding:8px 18px" ${asks ? 'disabled title="Decide the possible duplicates first"' : ''} onclick="window.app.kxApply()">Apply import</button><button class="icon-btn" onclick="window.app.kxCancel()">Cancel</button>${asks ? `<span class="tr-warn" style="margin:0">${asks} possible duplicate${asks === 1 ? '' : 's'}: choose “same person” or “new” first.</span>` : '<span class="hint">A backup is taken first.</span>'}`;
   } else if (st.mode === 'report') {
     title.textContent = 'Import from Kodex';
     body.innerHTML = kxReportHTML();
@@ -426,6 +433,7 @@ function kodexActions() {
     kxLink(id, v) {
       const st = kx();
       if (!st.links) st.links = {};
+      if (v === '') return;
       if (v === 'link') delete st.links[id]; else st.links[id] = v;
       st.plan = kxReplan(st.plan);
       renderKodexModal();
@@ -464,6 +472,7 @@ function kodexActions() {
     async kxApply() {
       const st = kx();
       if (!st || st.applying) return;
+      if (st.plan && st.plan.entities.some((e) => e.ask && e.link.mode !== 'skip')) { window.Health.notice('Some people look like ones you already have. Choose “same person” or “new” for each first.'); return; }
       st.applying = true;
       try {
         try { await window.core.backupNow(); } catch { /* a failed snapshot must not block, but the user is told */ window.Health.notice('The backup snapshot could not be written; importing anyway.'); }

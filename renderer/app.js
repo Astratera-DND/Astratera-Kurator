@@ -79,6 +79,7 @@ function icon(name) {
     statblock: '<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/><path d="M9 12l2 2 4-4"/>',
     download: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>',
     upload: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>',
+    bell: '<path d="M6 17h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v5z"/><path d="M10 20h4"/>',
     copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/>',
     race: '<circle cx="9" cy="8" r="3"/><path d="M3 20c.5-4 3-6 6-6s5.5 2 6 6"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.3c2.6.2 4.5 2 5 5.7"/>',
     age: '<path d="M6 3h12M6 21h12M7 3v3.5c0 2 2 3.2 5 5.5-3 2.3-5 3.5-5 5.5V21M17 3v3.5c0 2-2 3.2-5 5.5 3 2.3 5 3.5 5 5.5V21"/>',
@@ -230,6 +231,7 @@ function npcs() { return Object.values(campaign.entities).filter((e) => e.type =
 // rapidly editing would be more annoying than useful there.
 function maybeOpenNotion(entityId) {
   maybeOpenKodex(entityId);
+  if (ui.mode === 'play') remFire({ entityId });
   const entity = campaign.entities[entityId];
   if (!entity || !entity.notionUrl || !entity.notionUrl.trim() || entity.notionEnabled === false) return;
   window.core.openNotionLink(toNotionScheme(entity.notionUrl)).then((result) => {
@@ -669,6 +671,36 @@ function hideFatalError() {
   if (el) el.style.display = 'none';
 }
 
+// --- Play history: Alt+Left / Alt+Right ------------------------------------------------------
+// Remembers which location / entity page Play showed. Time changes are not steps in the history.
+const navHist = { list: [], pos: -1, restoring: false };
+function navTrack() {
+  if (isEncScope() || !ui.curLocation) return;
+  const snap = { loc: ui.curLocation, full: ui.fullPageEntityId || null };
+  const cur = navHist.list[navHist.pos];
+  if (cur && cur.loc === snap.loc && cur.full === snap.full) return;
+  if (navHist.restoring) { navHist.restoring = false; return; }
+  navHist.list = navHist.list.slice(0, navHist.pos + 1);
+  navHist.list.push(snap);
+  if (navHist.list.length > 100) navHist.list.shift();
+  navHist.pos = navHist.list.length - 1;
+}
+function navGo(step) {
+  if (ui.mode !== 'play' || isEncScope()) return false;
+  let p = navHist.pos + step;
+  // skip entries whose location or entity no longer exists
+  while (p >= 0 && p < navHist.list.length && (!campaign.entities[navHist.list[p].loc] || (navHist.list[p].full && !campaign.entities[navHist.list[p].full]))) p += step;
+  if (p < 0 || p >= navHist.list.length) return false;
+  navHist.pos = p;
+  const s = navHist.list[p];
+  navHist.restoring = true;
+  if (ui.curLocation !== s.loc) ui.openEntityIds = [];
+  ui.curLocation = s.loc; ui.fullPageEntityId = s.full;
+  renderAll();
+  navHist.restoring = false;
+  return true;
+}
+
 function renderAllInner() {
   // Conditional text collapses while playing and shows everything (labelled) while preparing.
   window.Conditions.syncDCChecks(campaign);
@@ -688,11 +720,14 @@ function renderAllInner() {
 
   renderTitlebarActions();
   if (ui.mode === 'play') {
+    navTrack();
+    remCheckTime();
     renderSelectors();
     renderPlayView();
   } else {
     renderCreateView();
   }
+  renderReminderBar();
   if (ui.gvWinModuleId || ui.gvWinEntityId) renderGraphWindow();
 }
 
@@ -742,6 +777,7 @@ function renderHelpBody() {
     ${row('Esc', 'Close the open pop-up, search or dialog; leaves a full-screen text field')}
 
     <div class="section-label">Play mode</div>
+    ${row('Alt+←  /  Alt+→', 'Go back to the previous location or entity you were on, or forward again')}
     ${row('Hover', 'A mention, quote or "Available here" chip shows a quick card with image and general notes')}
     ${row('Shift+L', "View the current location's loot table")}
     ${row('Middle-click', 'Close an open entity card')}
@@ -2653,6 +2689,7 @@ function renderEntityEditor(entityId) {
         </div>
       </div>
       <div class="hint">Mention this entity elsewhere by typing <code>[[${entity.id}]]</code> in a content block.</div>
+      ${draft ? '' : remEditorHTML(entity.id)}
     </div>
 
     ${entity.type === 'quest' ? questPageHTML(entity.id) : `
@@ -3209,6 +3246,7 @@ function renderContentEditor() {
       <button class="icon-btn" onclick="window.app.addScene()">${icon('plus')} Add scene</button>
       <button class="icon-btn" onclick="window.app.openAssignFromLibraryForContent('scene')">${icon('plus')} From library…</button>
     </div>
+    ${remEditorHTML(ui.createContentLocationId)}
   `;
 
   editor.innerHTML = html;
@@ -5708,7 +5746,7 @@ window.app = {
   },
   toggleExpanded(id) {
     const idx = ui.expandedIds.indexOf(id);
-    if (idx === -1) ui.expandedIds.push(id); else ui.expandedIds.splice(idx, 1);
+    if (idx === -1) { ui.expandedIds.push(id); remFire({ moduleId: id }); } else ui.expandedIds.splice(idx, 1);
     renderAll();
   },
 
@@ -7210,6 +7248,7 @@ window.app = {
     // where it's placed" design (it would show up as unassigned in the
     // future manager, not be lost).
     campaign.assignments = campaign.assignments.filter((a) => a.entityId !== id);
+    window.Reminders.removeForOwner(campaign, id);
     if (ui.createSelectedEntityId === id) ui.createSelectedEntityId = null;
     if (ui.curLocation === id) ui.curLocation = locations()[0] ? locations()[0].id : null;
     await refresh();
@@ -7919,6 +7958,7 @@ Object.assign(window.app, conditionActions());
 Object.assign(window.app, questActions());
 Object.assign(window.app, kodexActions());
 Object.assign(window.app, encountersActions());
+Object.assign(window.app, remindersActions());
 
 if (window.TextFullscreen) window.TextFullscreen.setPopupCheck(() => mentionState.active || pickerState.open || !!ui.directorPicker || !!document.getElementById('quest-menu'));
 
@@ -7937,6 +7977,14 @@ if (window.Health) {
 // --- Global shortcuts --------------------------------------------------
 
 document.addEventListener('keydown', (e) => {
+  if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && ui.mode === 'play') {
+    const t = e.target, tag = t && t.tagName;
+    if (!(tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable))) {
+      e.preventDefault();
+      navGo(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
+  }
   if (gvKey(e) === true) return;
   if (e.key === 'Escape' && ui.transfer && !(window.TextFullscreen && window.TextFullscreen.isActive())) {
     const tm = document.getElementById('transfer-targets-modal');

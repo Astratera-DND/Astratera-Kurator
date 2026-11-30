@@ -160,16 +160,79 @@ function createWindow() {
   mainWindow.on('close', () => { clearTimeout(boundsTimer); rememberBounds(); });
 
   const wc = mainWindow.webContents;
-  mainWindow.on('unresponsive', () => diagnostics.log('window-unresponsive', { lastIpc }));
+  mainWindow.on('unresponsive', () => { diagnostics.log('window-unresponsive', { lastIpc }); captureStuckStack(wc); });
+  if (process.env.KURATOR_FREEZE_CATCHER === '1' || require('fs').existsSync(require('path').join(DATA_DIR, 'freeze-catcher'))) wc.once('did-finish-load', () => armFreezeCatcher(wc));
   mainWindow.on('responsive', () => diagnostics.log('window-responsive', {}));
   wc.on('render-process-gone', (_e, details) => diagnostics.log('render-process-gone', details));
   wc.on('did-fail-load', (_e, code, desc, url) => diagnostics.log('did-fail-load', { code, desc, url }));
+}
+
+
+// Freeze catcher (off by default; on when the file campaign-data/freeze-catcher exists or KURATOR_FREEZE_CATCHER=1).
+// A page that is stuck cannot answer questions, so the debugger has to be switched on BEFORE it freezes. While it is on, a
+// window that stops answering is paused by the debugger at the next JavaScript statement and the call stack is written to
+// the diagnostics log (campaign-data/diagnostics.log, entry "window-unresponsive-stack"). A page stuck inside ONE long
+// native call (a huge regular expression, ...) cannot be paused; that is reported too. Never throws.
+let freezeCatcherOn = false;
+function armFreezeCatcher(wc) {
+  try {
+    if (freezeCatcherOn || !wc || wc.debugger.isAttached()) return;
+    wc.debugger.attach('1.3');
+    wc.debugger.sendCommand('Debugger.enable').catch(() => {});
+    wc.debugger.on('detach', () => { freezeCatcherOn = false; });
+    freezeCatcherOn = true;
+    watchHeartbeat(wc);
+    diagnostics.log('freeze-catcher-on', {});
+  } catch (err) { diagnostics.log('freeze-catcher-failed', { err }); }
+}
+function disarmFreezeCatcher(wc) {
+  try { if (wc && wc.debugger.isAttached()) { wc.debugger.sendCommand('Debugger.disable').catch(() => {}); wc.debugger.detach(); } } catch { /* ignore */ }
+  freezeCatcherOn = false;
+}
+let lastStackCapture = 0;
+let lastBeat = Date.now();
+let beatTimer = null;
+function watchHeartbeat(wc) {
+  if (beatTimer) return;
+  lastBeat = Date.now();
+  beatTimer = setInterval(() => {
+    try {
+      if (!freezeCatcherOn || wc.isDestroyed()) return;
+      if (Date.now() - lastBeat > 6000) { lastBeat = Date.now(); captureStuckStack(wc); }
+    } catch { /* never throw */ }
+  }, 2000);
+  beatTimer.unref();
+}
+async function captureStuckStack(wc) {
+  const now = Date.now();
+  if (!freezeCatcherOn || now - lastStackCapture < 60000) return;
+  lastStackCapture = now;
+  const dbg = wc.debugger;
+  try {
+    const frames = await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), 8000);
+      const onMsg = (_e, method, params) => {
+        if (method !== 'Debugger.paused') return;
+        clearTimeout(timer); dbg.removeListener('message', onMsg);
+        resolve((params.callFrames || []).slice(0, 14).map((f) => `${f.functionName || '(anonymous)'}  ${String(f.url || '').split('/').pop()}:${(f.location.lineNumber || 0) + 1}:${(f.location.columnNumber || 0) + 1}`));
+      };
+      dbg.on('message', onMsg);
+      dbg.sendCommand('Debugger.pause').catch(() => { clearTimeout(timer); resolve(null); });
+    });
+    diagnostics.log('window-unresponsive-stack', frames
+      ? { stack: frames }
+      : { stack: null, note: 'could not pause the page within 8 s: it is inside one long operation (for example a very large text or regular expression), not in a JavaScript loop' });
+    try { await dbg.sendCommand('Debugger.resume'); } catch { /* already running */ }
+  } catch (err) {
+    diagnostics.log('window-unresponsive-stack', { stack: null, err });
+  }
 }
 
 app.whenReady().then(() => {
   loadActiveCampaignStorage();
 
   ipcMain.handle('diagnostics:log', (_event, { kind, details } = {}) => {
+    if (kind === 'beat') { lastBeat = Date.now(); return true; }
     diagnostics.log(`renderer:${String(kind || 'event')}`, details);
     return true;
   });

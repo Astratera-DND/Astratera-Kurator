@@ -129,6 +129,38 @@ function mdToMarkup(md, opts) {
   return out.join('\n').replace(/\*\*\*\*([^*\n]+?)\*\*\*\*/g, '**$1**').replace(/\n{3,}/g, '\n\n').replace(/[ \t]+$/gm, '').trim();
 }
 
+
+// --- dialog markers (Kodex 0.55, header features: ["dialog-markers"]) ------------------------------------------
+// On a place the export leaves one paragraph  [Dialog: Name](kodex-dialog:d_key)  where a Dialog section sits; the lines are
+// only in the topic:d_key target. Kurator writes them into the text there:  [[DLG:d_key]][[SAY:npcId]]lines[[/SAY]][[/DLG]]
+// (no speaker: [[DLG:d_key]]lines[[/DLG]]). The DLG pair is invisible in Play; it lets the export put the marker back.
+const MARK_SRC = '^[ \\t]*\\[Dialog(?::(?:[^\\]\\n\\\\]|\\\\.)*)?\\]\\(kodex-dialog:([A-Za-z0-9_]+)\\)[ \\t]*$';
+const DLG_OPEN = '⟦DLG:', DLG_MID = '⟧', DLG_CLOSE = '⟦/DLG⟧';   // internal: the marker with its lines written in, for comparing
+function hasDialogMarkers(pkg) { return !!(pkg && Array.isArray(pkg.features) && pkg.features.includes('dialog-markers')); }
+function expandMarkers(md, bodyOf) {
+  return String(md == null ? '' : md).replace(new RegExp(MARK_SRC, 'gm'), (m, key) => {
+    const b = bodyOf(key);
+    return b == null ? '' : `${DLG_OPEN}${key}${DLG_MID}\n${b}\n${DLG_CLOSE}`;
+  });
+}
+function markerKeys(md) { const out = []; const re = new RegExp(MARK_SRC, 'gm'); let m; while ((m = re.exec(String(md || '')))) out.push(m[1]); return out; }
+// expanded Markdown -> Kurator markup. speakerOf(key) -> Kurator NPC id | null.  collect(key, innerMarkup) for the sync record.
+function dialogMarkup(md, opts, speakerOf, collect) {
+  const text = String(md == null ? '' : md);
+  if (text.indexOf(DLG_OPEN) === -1) return mdToMarkup(text, opts);
+  const re = new RegExp(`${DLG_OPEN}([A-Za-z0-9_]+)${DLG_MID}([\\s\\S]*?)${DLG_CLOSE}`, 'g');
+  const parts = []; let last = 0, m;
+  while ((m = re.exec(text))) {
+    parts.push(mdToMarkup(text.slice(last, m.index), opts));
+    const inner = mdToMarkup(m[2], opts); const sid = speakerOf ? speakerOf(m[1]) : null;
+    if (collect) collect(m[1], inner);
+    parts.push(sid ? `[[DLG:${m[1]}]][[SAY:${sid}]]${inner}[[/SAY]][[/DLG]]` : `[[DLG:${m[1]}]]${inner}[[/DLG]]`);
+    last = m.index + m[0].length;
+  }
+  parts.push(mdToMarkup(text.slice(last), opts));
+  return parts.filter((x) => x !== '').join('\n\n');
+}
+
 // --- Kurator markup -> Markdown ------------------------------------------------
 // opts.nameOf(entityId) -> { name, kodexId|null } | null.   opts.mentions: { 'Name': kodexId } for pages that
 // are not Kurator entities (restores their links).  Collects stripped Kurator-only tokens in opts.stats.
@@ -137,6 +169,12 @@ function markupToMd(text, opts) {
   const stats = o.stats || {};
   const bump = (k) => { stats[k] = (stats[k] || 0) + 1; };
   let t = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+  t = t.replace(/\[\[DLG:([a-zA-Z0-9_]+)\]\]([\s\S]*?)\[\[\/DLG\]\]/g, (m, key, inner) => {
+    const sp = inner.match(/^\s*\[\[SAY:([a-zA-Z0-9_]+)\]\]/);
+    const who = sp && o.nameOf ? o.nameOf(sp[1]) : null;
+    if (o.onDialog) o.onDialog(key, inner);
+    return `\n\n[Dialog${who && who.name ? ': ' + String(who.name).replace(/[\[\]\\]/g, '') : ''}](kodex-dialog:${key})\n\n`;
+  });
   t = t.replace(/\[\[SAY:[^\]]+\]\]([\s\S]*?)\[\[\/SAY\]\]/g, (m, inner) => (/^\s*["“]/.test(inner) ? inner : `"${inner}"`));
   t = t.replace(/\[\[DCCHECK:([a-zA-Z0-9_]+)\]\]/g, (m, id) => {
     const r = o.checkOf ? o.checkOf(id) : null;
@@ -252,9 +290,14 @@ function kuratorNow(c, entity, base, rec, cpId) {
 }
 
 // --- package -> list of targets for one entity ----------------------------------
-function packageTargets(pe) {
+function packageTargets(pe, pkg) {
   const out = [];
   const tg = pe.targets || {};
+  const inl = hasDialogMarkers(pkg) && typeOf(pe) === 'location';
+  const placed = new Set();
+  if (inl) Object.keys(tg).forEach((k) => { if (/^(note|beat):/.test(k) || k === 'description') markerKeys(tg[k] && tg[k].markdown).forEach((x) => placed.add(x)); });
+  const bodyOf = (key) => { const d = tg[`topic:${key}`]; return d && typeof d.markdown === 'string' ? d.markdown : null; };
+  const withDialogs = (md) => (inl ? expandMarkers(md || '', bodyOf) : (md || ''));
   Object.keys(tg).forEach((key) => {
     const t = tg[key];
     if (!t) return;
@@ -281,16 +324,17 @@ function packageTargets(pe) {
     if (m) {
       const [, kind, role] = m;
       const dlg = kind === 'topic' && t.dialog && t.assignee && (t.assignee.name || t.assignee.id || t.assignee.kuratorId);
+      if (kind === 'topic' && inl && t.dialog && placed.has(role)) return;   // sits in the text of its page, not a topic
       if (kind === 'topic' && type !== 'npc' && !dlg) return;
       if (kind === 'beat' && type !== 'location') return;
       const title = t.title || sectionTitle(pe, role);
       const label = { note: 'Note', topic: 'Dialogue topic', beat: 'Section' }[kind] + ' · ' + title;
-      out.push({ key, base: key, kind: 'text', md: t.markdown || '', readonly: !!t.readonly, label, module: kind, title, scoped: kind === 'beat', assignee: dlg ? t.assignee : null });
+      out.push({ key, base: key, kind: 'text', md: withDialogs(t.markdown), raw: t.markdown || '', readonly: !!t.readonly, label, module: kind, title, scoped: kind === 'beat', assignee: dlg ? t.assignee : null });
       return;
     }
     if (key === 'description') {
       if (type !== 'location') return;
-      out.push({ key, base: key, kind: 'text', md: t.markdown || '', module: 'description', label: 'Description', scoped: true, title: 'Description' });
+      out.push({ key, base: key, kind: 'text', md: withDialogs(t.markdown), raw: t.markdown || '', module: 'description', label: 'Description', scoped: true, title: 'Description' });
     }
   });
   // alternate stat blocks as one plain-text note
@@ -325,7 +369,7 @@ const DEFAULT_CHOICE = { new: 'kodex', kodex: 'kodex', same: 'kodex', unchanged:
 
 function mentionResolverFor(c, pkg, extraIds, checkMap) {
   const byKodex = {};
-  Object.values(c.entities).forEach((e) => { const k = ext(e); if (k && k.id) byKodex[k.id] = e.id; });
+  Object.values(c.entities).forEach((e) => { const k = ext(e); if (k && k.id && !byKodex[k.id]) byKodex[k.id] = e.id; });   // two entities on one page: the older one
   Object.assign(byKodex, extraIds || {});
   const names = {};
   (pkg.entities || []).forEach((pe) => { names[pe.id] = pe.name; (pe.mentions || []).forEach((m) => { if (!names[m.id]) names[m.id] = m.name; }); });
@@ -552,6 +596,42 @@ function validatePackage(pkg) {
   return null;
 }
 
+// --- same person, written differently --------------------------------------------------------------------------
+// "Rhex Calder" / "Rhex Calder (Pilot)", "Mael" / "Mael Dorn", "Rhex Caldar": never merged on their own, but offered.
+const foldName = (n) => String(n == null ? '' : n).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+function nameKey(n) { return foldName(n).replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim(); }
+function editDistance(a, b) {
+  if (a === b) return 0;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[b.length];
+}
+// -> { rank, why } | null   (lower rank = more likely the same)
+function nameSimilarity(a, b) {
+  const ka = nameKey(a), kb = nameKey(b);
+  if (!ka || !kb) return null;
+  if (ka === kb) return { rank: 0, why: 'same name apart from brackets or spacing' };
+  const ta = ka.split(' '), tb = kb.split(' ');
+  const [short, long] = ta.length <= tb.length ? [ta, tb] : [tb, ta];
+  const inLong = (i) => long.slice(i, i + short.length).join(' ') === short.join(' ');
+  if (short.join(' ').length >= 3 && long.some((_, i) => inLong(i))) return { rank: 2, why: 'one name contains the other' };
+  const lim = Math.min(ka.length, kb.length) >= 8 ? 2 : 1;
+  if (Math.min(ka.length, kb.length) >= 4 && editDistance(ka, kb) <= lim) return { rank: 1, why: 'spelled almost the same' };
+  return null;
+}
+function similarEntities(c, pe) {
+  const type = typeOf(pe), enc = isEncPkg(pe);
+  return Object.values(c.entities)
+    .filter((x) => x.type === type && _enc.isEncounter(x) === enc && !(ext(x) && ext(x).id && ext(x).id !== pe.id))
+    .map((x) => ({ x, sim: nameSimilarity(pe.name, x.name) })).filter((r) => r.sim)
+    .sort((p, q) => p.sim.rank - q.sim.rank || trim(p.x.name).localeCompare(trim(q.x.name)))
+    .slice(0, 5).map((r) => ({ kuratorId: r.x.id, name: r.x.name, why: r.sim.why }));
+}
+
 function matchEntity(c, pe) {
   const type = typeOf(pe);
   const enc = isEncPkg(pe);
@@ -559,8 +639,8 @@ function matchEntity(c, pe) {
   let e = ents.find((x) => ext(x) && ext(x).id === pe.id);
   if (e) return { mode: 'external', kuratorId: e.id };
   if (pe.kuratorId && c.entities[pe.kuratorId] && c.entities[pe.kuratorId].type === type && _enc.isEncounter(c.entities[pe.kuratorId]) === enc) return { mode: 'kuratorId', kuratorId: pe.kuratorId };
-  const n = trim(pe.name).toLowerCase();
-  e = ents.find((x) => x.type === type && _enc.isEncounter(x) === enc && trim(x.name).toLowerCase() === n && !(ext(x) && ext(x).id && ext(x).id !== pe.id));
+  const n = foldName(pe.name).replace(/\s+/g, ' ').trim();
+  e = ents.find((x) => x.type === type && _enc.isEncounter(x) === enc && foldName(x.name).replace(/\s+/g, ' ').trim() === n && !(ext(x) && ext(x).id && ext(x).id !== pe.id));
   if (e) return { mode: 'name', kuratorId: e.id };
   return { mode: 'new', kuratorId: null };
 }
@@ -582,7 +662,11 @@ function planImport(campaign, pkg, options) {
     if (!type) { plan.warnings.push(`Skipped "${pe.name}" (${pe.kind || 'unknown'}): not an NPC or location.`); return; }
     const matched = matchEntity(campaign, pe);
     const forced = opt.links && opt.links[pe.id];
-    const match = forced === 'new' ? { mode: 'new', kuratorId: null } : matched;
+    const chosen = typeof forced === 'string' && forced.indexOf('k:') === 0 && campaign.entities[forced.slice(2)] ? forced.slice(2) : null;
+    const match = forced === 'new' ? { mode: 'new', kuratorId: null } : chosen ? { mode: 'chosen', kuratorId: chosen } : matched;
+    // a person who is not matched but has a similar name in Kurator: the person must say "same" or "new" before anything is created
+    const similar = (match.mode === 'new' || match.mode === 'chosen') && forced !== 'skip' ? similarEntities(campaign, pe) : [];
+    if (chosen && !similar.some((x) => x.kuratorId === chosen)) similar.unshift({ kuratorId: chosen, name: campaign.entities[chosen].name, why: 'chosen by you' });
     const entity = match.kuratorId ? campaign.entities[match.kuratorId] : null;
     const k = ext(entity);
     const pent = { kodexId: pe.id, name: pe.name, type, link: forced === 'skip' ? { mode: 'skip', kuratorId: matched.kuratorId } : Object.assign({}, match), targets: [], kuratorName: matched.kuratorId ? campaign.entities[matched.kuratorId].name : null };
@@ -590,7 +674,9 @@ function planImport(campaign, pkg, options) {
     const ecp = cpFor(pe, cpId);
     const extraPres = extraPresence(pe, pkg);
     if (isEncPkg(pe)) pent.encounter = true;
-    packageTargets(pe).forEach((pt) => {
+    pent.similar = similar;
+    pent.ask = match.mode === 'new' && forced === undefined && similar.length > 0;
+    packageTargets(pe, pkg).forEach((pt) => {
       const realKey = realKeyOf(pt, pe, cpId);
       const rec = k && k.map ? k.map[realKey] : null;
       seen.add(realKey);
@@ -613,7 +699,7 @@ function planImport(campaign, pkg, options) {
         row.status = classifyText(rec, kodexJ, kodexJ, now, true);
         row.choice = DEFAULT_CHOICE[row.status];
       } else {
-        const kodexK = mdToMarkup(pt.md, { mention: res.mention, check: res.check });
+        const kodexK = dialogMarkup(pt.md, { mention: res.mention, check: res.check }, (key) => { const a = ((pe.targets || {})[`topic:${key}`] || {}).assignee; const w = a ? resolveAssignee(campaign, res, a) : null; return w ? w.id : null; });
         const now = entity ? kuratorNow(campaign, entity, pt.base, rec, ecp) : { text: null };
         row.kodexText = kodexK;
         row.kuratorText = now.text || '';
@@ -626,7 +712,7 @@ function planImport(campaign, pkg, options) {
           const who = resolveAssignee(campaign, res, pt.assignee);
           const inPkg = !who && (pkg.entities || []).some((x) => x.id === pt.assignee.id);
           row.assigneeName = who ? who.name : pt.assignee.name;
-          row.label = `Dialogue · ${pt.title} → ${row.assigneeName || 'speaker'}${who || inPkg ? '' : ' (not in Kurator: stays here)'}`;
+          row.label = `Dialogue · ${pt.title} → ${row.assigneeName || 'speaker'}${who || inPkg ? '' : ' (new NPC will be created)'}`;
         }
       }
       pent.targets.push(row);
@@ -765,11 +851,12 @@ function applyImport(campaign, pkg, plan, options) {
   const groupFor = ensureGroupTree(c, pkg, null, report);
   // entities
   const idMap = {};
-  Object.values(c.entities).forEach((e) => { const k = ext(e); if (k && k.id) idMap[k.id] = e.id; });
+  Object.values(c.entities).forEach((e) => { const k = ext(e); if (k && k.id && !idMap[k.id]) idMap[k.id] = e.id; });
   const todo = [];
   plan.entities.forEach((pent) => {
     const pe = pkg.entities.find((x) => x.id === pent.kodexId);
     if (!pe || pent.link.mode === 'skip') return;
+    if (pent.ask) { report.flagged.push(`${pe.name}: not imported. It looks like “${pent.similar[0].name}” – say whether it is the same person or a new one, then import again.`); return; }
     let entity = pent.link.kuratorId ? c.entities[pent.link.kuratorId] : null;
     let isNew = false;
     if (!entity || pent.link.mode === 'new') {
@@ -785,6 +872,9 @@ function applyImport(campaign, pkg, plan, options) {
     }
     if (isEncPkg(pe)) { _enc.ensureCheckpoint(c); if (!presenceBlock(c, entity.id, _enc.RESERVED_CP_ID)) _dm.createArrivalBlock(c, { locationId: entity.id, timeId: _enc.RESERVED_CP_ID }); }
     const k = ensureExt(entity, pe.id, plan.workspace);
+    // the same link "Find in Kodex…" stores, so Open in Kodex shows the page; a person made by this import also opens it in Play
+    k.title = pe.name; k.type = isEncPkg(pe) ? 'encounter' : pe.kind || pent.type; k.pathText = Array.isArray(pe.path) ? pe.path.join(' › ') : (k.pathText || '');
+    if (isNew && entity.type === 'npc') entity.kodexAuto = true;
     k.mentions = {};
     (pe.mentions || []).forEach((mm) => { if (!mm.inPackage) k.mentions[mm.name] = mm.id; });
     idMap[pe.id] = entity.id;
@@ -794,6 +884,24 @@ function applyImport(campaign, pkg, plan, options) {
   const res = mentionResolverFor(c, pkg, idMap, dcMap);
   writeDCChecks(c, pkg, plan, res, report);
   const stats = report.dropped;
+  // The speaker of a dialog. Not in Kurator yet: make the NPC from what Kodex tells us (name + page id), so the dialog sits on the person who says it.
+  // Importing that NPC's own page later links to this one by the Kodex id.
+  const speakerFor = (a) => {
+    let who = resolveAssignee(c, res, a);
+    if (!who && a && trim(a.name)) {
+      // a name that only looks like someone you have: do not make a second person; the dialog stays where it is, with the name in its title
+      const sim = similarEntities(c, { kind: 'npc', id: a.id, name: a.name });
+      if (sim.length) {
+        const msg = `Dialog speaker “${trim(a.name)}” looks like “${sim[0].name}”: no NPC was created. Import the speaker's own page to link them.`;
+        if (!report.flagged.includes(msg)) report.flagged.push(msg);
+        return null;
+      }
+      who = _dm.createEntity(c, { type: 'npc', name: trim(a.name), summary: '' });
+      if (a.id) { const kk = ensureExt(who, a.id, plan.workspace); kk.title = trim(a.name); kk.type = 'npc'; who.kodexAuto = true; res.byKodex[a.id] = who.id; }
+      report.created.push(who.name);
+    }
+    return who;
+  };
   todo.forEach(({ pent, pe, entity, isNew }) => {
     const k = ext(entity);
     let touched = isNew;
@@ -808,7 +916,7 @@ function applyImport(campaign, pkg, plan, options) {
       const rec = k.map[realKey] || null;
       let pt = null;
       if (row.kind === 'presence') { applyPresence(c, pe, entity, ecp, res, k, realKey, report, pkg); touched = true; return; }
-      const found = packageTargets(pe).find((x) => x.key === row.key);
+      const found = packageTargets(pe, pkg).find((x) => x.key === row.key);
       if (row.key.startsWith('event:')) {
         const it = ((pkg.checkpoints && pkg.checkpoints.items) || []).find((x) => `event:${x.id}` === row.key);
         if (!it) return;
@@ -825,11 +933,15 @@ function applyImport(campaign, pkg, plan, options) {
         touched = true; report.applied++;
         return;
       }
-      const kodexK = mdToMarkup(pt.md, { mention: res.mention, check: res.check, stats });
+      const dlgSeen = [];
+      const kodexK = dialogMarkup(pt.md, { mention: res.mention, check: res.check, stats }, (key) => { const a = ((pe.targets || {})[`topic:${key}`] || {}).assignee; const w = a ? speakerFor(a) : null; return w ? w.id : null; }, (key, inner) => dlgSeen.push({ key, inner, hash: ((pe.targets || {})[`topic:${key}`] || {}).hash || sha1(((pe.targets || {})[`topic:${key}`] || {}).markdown || '') }));
       const before = kuratorNow(c, entity, pt.base, rec, ecp).text;
-      const hash = sha1(pt.md);
+      const hash = sha1(pt.raw != null ? pt.raw : pt.md);
       let assignTo = null, titleX = pt.title;
-      if (pt.assignee) { const who = resolveAssignee(c, res, pt.assignee); if (who) assignTo = who.id; else if (pt.assignee.name) titleX = `${pt.title} (${pt.assignee.name})`; }
+      if (pt.assignee) {
+        const who = speakerFor(pt.assignee);
+        if (who) assignTo = who.id; else if (pt.assignee.name) titleX = `${pt.title} (${pt.assignee.name})`;
+      }
       if (row.choice === 'kodex') {
         const w = writeText(c, entity, Object.assign({}, row, { base: pt.base, module: pt.module, assignTo }), kodexK, rec, ecp, titleX);
         k.map[realKey] = Object.assign({ base: pt.md, hash, kbase: kuratorNow(c, entity, pt.base, { moduleId: w.moduleId }, ecp).text != null ? kuratorNow(c, entity, pt.base, { moduleId: w.moduleId }, ecp).text : (w.written != null ? w.written : kodexK) }, w.moduleId ? { moduleId: w.moduleId } : {});
@@ -842,7 +954,15 @@ function applyImport(campaign, pkg, plan, options) {
         const m = rec && rec.moduleId ? rec.moduleId : (before != null && pt.base === 'description' ? (descriptionAt(c, entity.id, ecp) || {}).id : null);
         k.map[realKey] = Object.assign({ base: pt.md, hash, kbase: rec ? rec.kbase : '' }, m ? { moduleId: m } : {});
       }
+      if (dlgSeen.length && k.map[realKey]) {   // what the dialogs in this text were, for sending edits back
+        const oldD = (rec && rec.dlg) || {}; const keepOld = row.choice !== 'kodex' && row.choice !== 'both';
+        k.map[realKey].dlg = {};
+        dlgSeen.forEach((d) => { k.map[realKey].dlg[d.key] = { hash: d.hash, kbase: keepOld && oldD[d.key] ? oldD[d.key].kbase : d.inner }; });
+      }
       if (pt && pt.readonly && k.map[realKey]) k.map[realKey].readonly = true;
+      // Play only shows a place's descriptions / sections / scenes at a milestone once that place has an "arrival" there
+      // (Create adds it whenever content is made). An import with no "present here" list never made one, so Play stayed empty.
+      if (row.scoped && row.choice !== 'skip' && entity.type === 'location' && !isEncPkg(pe) && !presenceBlock(c, entity.id, ecp)) _dm.createArrivalBlock(c, { locationId: entity.id, timeId: ecp });
       touched = true; report.applied++;
     });
     // image
@@ -851,6 +971,24 @@ function applyImport(campaign, pkg, plan, options) {
     if (imgSrc && !entity.image) report.pendingImages.push({ entityId: entity.id, path: imgSrc.path || null, file: imgSrc.file || null });
     if (touched && !isNew) report.updated.push(entity.name);
     k.importedAt = new Date().toISOString();
+  });
+  // Dialog written into a text keeps the NPC it was spoken by. If that NPC is not the one the speaker resolves to now (merged, re-linked, replaced), point it at the right one.
+  todo.forEach(({ pe, entity }) => {
+    const k = ext(entity); if (!k || !k.map) return;
+    Object.keys(k.map).forEach((mk) => {
+      const rec = k.map[mk]; if (!rec || !rec.dlg || !rec.moduleId) return;
+      const m = moduleOf(c, rec.moduleId); if (!m) return;
+      const before = moduleText(m); if (before == null) return;
+      const after = before.replace(/\[\[DLG:([a-zA-Z0-9_]+)\]\]\[\[SAY:([a-zA-Z0-9_]+)\]\]/g, (all, key, oldId) => {
+        const a = ((pe.targets || {})[`topic:${key}`] || {}).assignee;
+        const who = a ? resolveAssignee(c, res, a) : null;
+        return who && who.id !== oldId ? `[[DLG:${key}]][[SAY:${who.id}]]` : all;
+      });
+      if (after === before) return;
+      if (m.type === 'description') m.html = after; else m.text = after;
+      if (trim(rec.kbase) === trim(before)) rec.kbase = after;
+      report.speakersFixed = (report.speakersFixed || 0) + 1;
+    });
   });
   applyCollections(c, pkg, plan, idMap, report);
   _enc.relinkEntries(c, (e) => (ext(e) || {}).id);
@@ -896,18 +1034,29 @@ function buildKuratorExport(campaign, options) {
     const k = ext(entity);
     const map = k && k.map ? k.map : {};
     const stats = droppedAll;
-    const md = (t) => markupToMd(t, { nameOf, checkOf, mentions: k && k.mentions, stats });
+    const md = (t, onDialog) => markupToMd(t, { nameOf, checkOf, mentions: k && k.mentions, stats, onDialog });
     const targets = {};
     const sent = [];
-    function offer(key, kind, nowText, extra, rec) {
-      const markdown = kind === 'statblock' ? null : md(nowText);
+    function offer(key, kind, nowText, extra, rec, mapKey) {
+      const dl = [];
+      const markdown = kind === 'statblock' ? null : md(nowText, (key2, inner) => dl.push({ key: key2, inner }));
       const hash = kind === 'statblock' ? sha1(canonical(extra.value)) : sha1(markdown);
       const changed = !rec || trim(nowText) !== trim(rec.kbase);
       if (onlyChanged && !changed) return;
       if (kind !== 'statblock' && !trim(nowText) && !rec) return;
       const t = Object.assign(kind === 'statblock' ? { value: extra.value } : { markdown }, { hash, base: rec ? rec.hash || null : null }, extra.title ? { title: extra.title } : {});
       targets[key] = t;
-      sent.push({ key, kbase: nowText, base: kind === 'statblock' ? canonical(extra.value) : markdown, hash, moduleId: extra.moduleId });
+      // dialogs written into this text: an edited one goes back as its own topic:d_<key>; the text itself carries only the markers
+      const dlgNow = {}, bodies = {};
+      dl.forEach((d) => {
+        const bodyMk = d.inner.replace(/^\s*\[\[SAY:[^\]]+\]\]/, '').replace(/\[\[\/SAY\]\]\s*$/, '');
+        const bmd = md(bodyMk); bodies[d.key] = bmd;
+        dlgNow[d.key] = { hash: sha1(bmd), kbase: bodyMk };
+        const old = rec && rec.dlg && rec.dlg[d.key];
+        if (old && trim(bodyMk) !== trim(old.kbase)) targets[`topic:${d.key}`] = { markdown: bmd, hash: sha1(bmd), base: old.hash || null, title: 'Dialog' };
+      });
+      const baseMd = kind === 'statblock' ? canonical(extra.value) : (dl.length ? expandMarkers(markdown, (k2) => bodies[k2]) : markdown);
+      sent.push(Object.assign({ key, mapKey: mapKey || key, kbase: nowText, base: baseMd, hash, moduleId: extra.moduleId }, dl.length ? { dlg: dlgNow } : {}));
     }
     offer('summary', 'text', entity.summary || '', {}, map.summary);
     _cc.profileFieldsFor(entity.type).forEach((f) => { if (!(map[`profile.${f.key}`] || {}).readonly) offer(`profile.${f.key}`, 'text', (entity.profile || {})[f.key] || '', {}, map[`profile.${f.key}`]); });
@@ -931,7 +1080,7 @@ function buildKuratorExport(campaign, options) {
       const base = key.replace(/@.*$/, '');
       if (/^event:/.test(key) || base === 'note:extraStatblocks') return;
       if (rec.readonly) return;
-      offer(base, 'text', moduleText(m), Object.assign({ moduleId: m.id }, /^(topic|beat):[tikd]_/.test(base) ? { title: moduleTitle(m) } : {}), rec);
+      offer(base, 'text', moduleText(m), Object.assign({ moduleId: m.id }, /^(topic|beat):[tikd]_/.test(base) ? { title: moduleTitle(m) } : {}), rec, key);
     });
     // unmapped general notes -> one "Notes" section; unmapped topics / sections -> their own unknown-role section
     const mine = (c.assignments || []).filter((a) => a.entityId === entity.id).map((a) => ({ a, m: moduleOf(c, a.moduleId) })).filter((x) => x.m && !mappedModules.has(x.m.id) && !allMapped.has(x.m.id));
@@ -997,9 +1146,10 @@ function buildKuratorExport(campaign, options) {
       if (!k && idsBack[entityId]) k = ensureExt(entity, idsBack[entityId], opt.workspace || '');
       if (!k) return;
       sent.forEach((s) => {
-        const key = s.key;
+        const key = s.mapKey || s.key;   // the record it came from (a milestone-scoped one ends in @<milestone>)
         k.map[key] = Object.assign({}, k.map[key] || {}, { base: s.base, hash: s.hash, kbase: s.kbase }, s.moduleId ? { moduleId: s.moduleId } : {});
         if (key === 'statblock') k.map[key].baseJson = s.base;
+        if (s.dlg) k.map[key].dlg = s.dlg;
       });
     });
   }
@@ -1009,7 +1159,7 @@ function buildKuratorExport(campaign, options) {
 const api = {
   IMPORT_FORMAT, EXPORT_FORMAT, NEW_CP,
   sha1, canonical, mdToMarkup, markupToMd, statblockText,
-  validatePackage, planImport, applyImport, buildKuratorExport, matchEntity, packageTargets
+  validatePackage, planImport, applyImport, buildKuratorExport, matchEntity, packageTargets, nameSimilarity, nameKey
 };
 
 if (typeof module !== 'undefined' && module.exports) {

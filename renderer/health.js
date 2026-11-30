@@ -107,6 +107,7 @@
       const now = performance.now();
       const lag = now - last - 500;
       last = now;
+      try { if (window.core && window.core.logDiagnostic) window.core.logDiagnostic('beat').catch(() => {}); } catch { /* ignore */ }
       if (lag > 1500 && document.visibilityState === 'visible') report('stall', { lagMs: Math.round(lag) });
     }, 500);
     if (window.PerformanceObserver) {

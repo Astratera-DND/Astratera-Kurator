@@ -109,7 +109,7 @@ function referencedIdsInText(text, into) {
   RE_DC.lastIndex = 0; while ((m = RE_DC.exec(text))) into.dcChecks.add(m[1]);
   RE_MENTION.lastIndex = 0;
   while ((m = RE_MENTION.exec(text))) {
-    if (!/^(DCCHECK|SAY|JUMP|REWARD|SCENEBTN|MUSICBTN|QFBTN|DIRBTN)$/.test(m[1])) into.entities.add(m[1]);
+    if (!/^(DCCHECK|SAY|DLG|JUMP|REWARD|SCENEBTN|MUSICBTN|QFBTN|DIRBTN)$/.test(m[1])) into.entities.add(m[1]);
   }
 }
 
@@ -315,7 +315,7 @@ function applyTransfer(source, target, entries) {
     t = t.replace(RE_REWARD, (m, id) => (idMap.has(id) ? `[[REWARD:${idMap.get(id)}]]` : ''));
     t = t.replace(RE_DC, (m, id) => (dcMap.has(id) ? `[[DCCHECK:${dcMap.get(id)}]]` : m));
     t = t.replace(RE_MENTION, (m, id) => {
-      if (/^(DCCHECK|SAY|JUMP|REWARD|SCENEBTN|MUSICBTN|QFBTN|DIRBTN)$/.test(id)) return m;
+      if (/^(DCCHECK|SAY|DLG|JUMP|REWARD|SCENEBTN|MUSICBTN|QFBTN|DIRBTN)$/.test(id)) return m;
       if (idMap.has(id)) return `[[${idMap.get(id)}]]`;
       if (source.entities[id]) { report.droppedReferences++; return nameOf(id); }
       return m;

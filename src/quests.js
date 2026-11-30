@@ -172,6 +172,7 @@ function plain(campaign, s) {
     .replace(/\[\[REWARD:([a-zA-Z0-9_]+)\]\]/g, (m, id) => { const q = (campaign.entities || {})[id]; return q && isQuest(q) ? rewardsText(campaign, q, true) : ''; })
     .replace(/\[\[(SCENEBTN|MUSICBTN|QFBTN|DIRBTN):[^\]]*\]\]/g, '').replace(/\[\[\/(SCENEBTN|MUSICBTN|QFBTN|DIRBTN)\]\]/g, '')
     .replace(/\[\[SAY:[a-zA-Z0-9_]+\]\]/g, '').replace(/\[\[\/SAY\]\]/g, '')
+    .replace(/\[\[\/?DLG(?::[a-zA-Z0-9_]+)?\]\]/g, '')
     .replace(/\[\[JUMP:[a-zA-Z0-9_:]+\]\]/g, '').replace(/\[\[\/JUMP\]\]/g, '')
     .replace(/\[\[\/?IF(:[^\]]*)?\]\]/g, '')
     .replace(/\[\[([a-zA-Z0-9_]+)\]\]/g, (m, id) => (campaign.entities[id] ? campaign.entities[id].name : ''))
